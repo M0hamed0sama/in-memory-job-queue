@@ -1,37 +1,67 @@
-type JobStatus = "pending" | "processing" | "completed" | "failed" | "retrying" | "dead";
+import { IncomingMessage, ServerResponse } from "node:http";
+export type JobStatus =
+  | "PENDING"
+  | "PROCESSING"
+  | "COMPLETED"
+  | "FAILED"
+  | "RETRYING";
 
-export interface BaseJob {
+export type JobError = {
+  message: string;
+  code?: string;
+};
+
+export type BackoffConfig = {
+  type: "fixed" | "exponentail";
+  delay: number;
+};
+
+export type Job = {
   id: string;
+  type: string;
+  payload: unknown;
   attempts: number;
   maxAttempts: number;
-  delay: number;
-  state: JobStatus;
-}
-export interface EmailPayload {
-  to: string;
-  subject: string;
-  text: string;
-  html?: string;
-}
-export interface EmailJob extends BaseJob {
-  type: "sendEmail";
-  payload: EmailPayload;
-}
-export type Job = EmailJob;
+  backoff: BackoffConfig;
+  status: JobStatus;
 
-export interface handlerFunction {
-  sendEmail: (Job: EmailPayload) => Promise<void>;
-  // sendNothing: (Job: NothingPayload) => Promise<void>;
+  result?: unknown;
+  lastError?: JobError;
+
+  createdAt: number;
+  scheduledAt?: number;
+
+  assignedTo?: string;
+  assignmentToken?: string;
+  leaseExpireAt?: number;
+};
+
+export type Request = IncomingMessage & {
+  params?: Record<string, string>;
+  body? : any
+};
+export type Response = ServerResponse;
+export type Handler = (req: Request, res: Response) => Promise<void | Response>;
+export type R = {
+  method: string;
+  path: string;
+  handler: Handler;
+};
+
+export type worker = {
+  workerId: string;
+  registeredAt: number;
+  lastHeartbeat?: number;
+};
+
+export type JobOptions = {
+  maxAttempts ?: number;
+  backoff?: BackoffConfig
 }
 
-// export interface NothingJob extends BaseJob {
-//   type: "sendNothing";
-//   payload: NothingPayload;
-// }
-
-// export interface NothingPayload {
-//   from: string;
-//   subject: string;
-//   text: string;
-//   html?: string;
-// }
+export type JobInput = {
+  type: string;
+  payload: unknown;
+  maxAttempts?: number;
+  backoff?: BackoffConfig;
+}

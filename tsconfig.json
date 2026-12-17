@@ -21,6 +21,8 @@
     "declarationMap": true,
 
     // Stricter Typechecking Options
+    // "emitDeclarationOnly" : true,
+    // "allowImportingTsExtensions" : true,
     "noUncheckedIndexedAccess": true,
     // "exactOptionalPropertyTypes": true,
 
