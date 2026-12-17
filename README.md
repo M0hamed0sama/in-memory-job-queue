@@ -1,163 +1,380 @@
-# Job Queue
+# In-Memory Job Queue
 
-A lightweight TypeScript job queue built for in-process background processing. The project demonstrates a simple worker-pool architecture for asynchronous jobs, with an email job handler implemented using `nodemailer`.
+A small TypeScript and Node.js HTTP job queue that runs entirely in process. Clients enqueue typed jobs, workers register with the server, and registered workers use long-polling to receive available work.
 
-The current codebase is intentionally small and self-contained: jobs live in memory, workers run inside the same Node.js process, and each job can retry with a backoff delay before being marked as dead.
+The project is an implementation prototype for understanding distributed-queue concepts. Jobs and worker registrations are stored in memory, so they are lost when the server restarts. It does not use Redis, a database, or external message brokers.
 
-## Overview
+## Features
 
-This application is designed around three main pieces:
+- HTTP API built with Node's native `http` module
+- Typed JSON job submission
+- In-memory FIFO queue
+- Worker registration and authentication checks
+- Long-polling worker requests
+- Configurable maximum attempts
+- Fixed or exponential backoff configuration
+- 30-second assignment leases
+- Job status and result lookup
+- Strict request validation and JSON error responses
 
-- `JobQueue`: stores pending jobs and hands them to waiting workers.
-- `WorkerPool`: consumes jobs, dispatches them to the proper handler, and handles retries.
-- `handlers`: a registry that maps job types to implementations (currently only `sendEmail`).
+## Architecture
 
-## What it does
+```mermaid
+flowchart LR
+    Client[Client] -->|POST /jobs| API[HTTP Server]
+    API --> Controller[JobController]
+    Controller --> Services[JobServices]
+    Services --> Storage[(In-memory Job Storage)]
+    Services --> Queue[(In-memory FIFO Queue)]
+    Worker[Registered Worker] -->|POST /workers/poll| API
+    Worker -->|POST /workers/register| API
+    Queue -->|Job ID| Services
+    Storage -->|Job data| Services
+    Services -->|Assigned job| Worker
+```
 
-The project currently supports a single job type:
+### Request flow
 
-- `sendEmail`
-
-When a `sendEmail` job is processed, the application creates an Ethereal email account and sends a test email through Nodemailer. This is useful for local testing because the generated preview URL allows you to inspect outbound email content without needing a real production SMTP setup.
+1. `POST /jobs` sends a job payload to `JobController`.
+2. `JobController` validates the request and passes it to `JobServices`.
+3. `JobServices` creates a job, assigns it a UUID, and saves it in `InMemoryJobStorage`.
+4. The job ID is appended to `InMemoryJobQueue`.
+5. A registered worker polls `POST /workers/poll`.
+6. If work is available, the worker receives the full job and the job becomes `PROCESSING`.
+7. If no work is available, the worker waits for up to 25 seconds while the server keeps the poll request open.
+8. `GET /jobs/:id` retrieves the current job state and available result.
 
 ## Project structure
 
-- `src/index.ts` — boots the queue, starts worker threads (workers), seeds demo jobs, and wires graceful shutdown handlers.
-- `src/JobQueue.ts` — in-memory queue implementation with waiting-worker support.
-- `src/workers.ts` — worker pool logic, job retries, and exponential backoff.
-- `src/jobHandler.ts` — handler registry linking job types to functions.
-- `src/email.ts` — the email sender implementation.
-- `src/types.ts` — shared job and payload interfaces.
-- `.env` — environment variables used by the application.
-- `tsconfig.json` — TypeScript configuration.
+| Path | Responsibility |
+| --- | --- |
+| `src/index.ts` | Loads environment variables and starts the HTTP server on port `9988` |
+| `src/server/server.ts` | Creates the Node.js HTTP server |
+| `src/server/router.ts` | Matches routes and parses JSON request bodies |
+| `src/JobController.ts` | HTTP request validation and response handling |
+| `src/JobServices.ts` | Job creation, worker registration, polling, and assignment |
+| `src/JobQueue.ts` | FIFO queue containing job IDs |
+| `src/JobStoreage.ts` | In-memory `Map`-based job storage |
+| `src/interfaces.ts` | Storage and queue contracts |
+| `src/types.ts` | Shared job, worker, request, and response types |
+| `src/errors/` | Typed HTTP application errors |
+| `src/controllers/` | Additional controller code, currently not wired into the main server |
+| `src/Worker.ts` | Reserved worker registry implementation |
+| `diagrams/` | Architecture and flow images captured during development |
 
-## Job model
+## Requirements
 
-Jobs follow the `Job` interface defined in `src/types.ts`:
+- Node.js
+- npm
+- TypeScript dependencies from `package.json`
 
-```ts
-interface BaseJob {
-  id: string;
-  attempts: number;
-  maxAttempts: number;
-  delay: number;
-  state: "pending" | "processing" | "completed" | "failed" | "retrying" | "dead";
-}
-```
+No database or external queue service is required.
 
-Currently, the queue only supports email jobs:
-
-```ts
-interface EmailJob extends BaseJob {
-  type: "sendEmail";
-  payload: EmailPayload;
-}
-```
-
-The `EmailPayload` contains:
-
-```ts
-interface EmailPayload {
-  to: string;
-  subject: string;
-  text: string;
-  html?: string;
-}
-```
-
-## Flow of execution
-
-1. A job is created and added to `JobQueue`.
-2. The queue either immediately assigns it to a waiting worker or stores it in memory.
-3. `WorkerPool` pulls the next available job.
-4. It resolves the handler from `job.type`.
-5. The handler executes the job payload.
-6. If the handler throws, the worker marks the job as failed and schedules a retry.
-7. Retries use an exponential backoff pattern based on the job's `delay` value.
-8. If attempts exceed `maxAttempts`, the job is marked as `dead`.
-
-## Retry behavior
-
-The worker pool logic in `src/workers.ts` does the following:
-
-- increments `job.attempts` before execution
-- doubles `job.delay` after each attempt
-- ensures `delay` is at least `1` second
-- reschedules failed jobs using `setTimeout(...)`
-- stops retrying once `attempts >= maxAttempts`
-
-## Setup
-
-Install dependencies:
+## Installation
 
 ```bash
 npm install
 ```
 
-Create or update the environment file:
+The server loads `.env` through `dotenv`, although the current source does not read any environment variables for application configuration. Environment loading can be left as:
 
 ```env
-SMTP_HOST=smtp.example.com
-SMTP_PORT=587
-WORKER_COUNT=3
+# Optional for the current implementation
 ```
 
-The app uses `dotenv` to load these values at startup.
-
-## Run the project
-
-Build the TypeScript project:
+## Build and run
 
 ```bash
 npm run build
+npm start
 ```
 
-Run the application:
+The server listens at:
+
+```text
+http://localhost:9988
+```
+
+Startup output:
+
+```text
+the server is listening on port -->9988<-- and waiting for you
+```
+
+> **Current build status:** `npm run build` currently reports a TypeScript interface mismatch in `src/JobStoreage.ts`: `get()` is synchronous in the implementation but declared asynchronous in `JobStorageInterface`. This README documents the implementation as it exists; the mismatch should be resolved before using this repository as a build-clean baseline.
+
+## API
+
+All endpoints return JSON and use the standard `success`, `data`, and `error` response shapes.
+
+### Create a job
+
+```http
+POST /jobs
+Content-Type: application/json
+```
+
+Request body:
+
+```json
+{
+  "type": "email",
+  "payload": {
+    "to": "person@example.com",
+    "subject": "Hello",
+    "body": "This is a test job."
+  },
+  "options": {
+    "maxAttempts": 3,
+    "backoff": {
+      "type": "fixed",
+      "delay": 3000
+    }
+  }
+}
+```
+
+`type` must be a non-empty string. `payload` is required and may contain any JSON value. `options` is optional.
+
+- `options.maxAttempts` must be an integer from `1` through `10`; defaults to `3`
+- `options.backoff` must be an object
+- `backoff.type` must be a non-empty string
+- `backoff.delay` must be a positive integer; defaults to `3000`
+
+Example response:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "2ab9402f-4f36-4a7c-a4c1-a2ad9fa9c8ce",
+    "status": "PENDING"
+  }
+}
+```
+
+Status: `201 Created`
+
+### Get a job
+
+```http
+GET /jobs/:id
+```
+
+Example response:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "2ab9402f-4f36-4a7c-a4c1-a2ad9fa9c8ce",
+    "type": "email",
+    "status": "PROCESSING",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "result": undefined
+  }
+}
+```
+
+Status: `200 OK`
+
+### Register a worker
+
+```http
+POST /workers/register
+Content-Type: application/json
+```
+
+```json
+{
+  "workerId": "worker-1"
+}
+```
+
+Response:
+
+```json
+{
+  "success": true,
+  "data": {
+    "workerId": "worker-1"
+  }
+}
+```
+
+The current implementation does not require authentication fields or tokens during registration.
+
+### Poll for a job
+
+```http
+POST /workers/poll
+Content-Type: application/json
+```
+
+```json
+{
+  "workerId": "worker-1"
+}
+```
+
+When a job is immediately available or arrives before the timeout:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "2ab9402f-4f36-4a7c-a4c1-a2ad9fa9c8ce",
+    "type": "email",
+    "payload": {
+      "to": "person@example.com",
+      "subject": "Hello",
+      "body": "This is a test job."
+    },
+    "createdAt": 1770000000000,
+    "status": "PROCESSING",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "backoff": {
+      "type": "fixed",
+      "delay": 3000
+    },
+    "assignmentToken": "generated-random-token",
+    "leaseExpireAt": 1770000030000,
+    "assignedTo": "worker-1"
+  }
+}
+```
+
+When the queue is empty and no job arrives within 25 seconds:
+
+```json
+{
+  "success": true,
+  "data": null,
+  "message": "worker timeout"
+}
+```
+
+A worker must register before polling. Otherwise the API returns `403` with an authentication error.
+
+## Job model
+
+```ts
+type JobStatus =
+  | "PENDING"
+  | "PROCESSING"
+  | "COMPLETED"
+  | "FAILED"
+  | "RETRYING";
+
+type BackoffConfig = {
+  type: "fixed" | "exponentail";
+  delay: number;
+};
+
+type Job = {
+  id: string;
+  type: string;
+  payload: unknown;
+  attempts: number;
+  maxAttempts: number;
+  backoff: BackoffConfig;
+  status: JobStatus;
+  result?: unknown;
+  lastError?: {
+    message: string;
+    code?: string;
+  };
+  createdAt: number;
+  scheduledAt?: number;
+  assignedTo?: string;
+  assignmentToken?: string;
+  leaseExpireAt?: number;
+};
+```
+
+The assignment attempt count starts at `0` and is incremented each time a job is assigned. Assignment creates a random 32-byte hex token and a lease expiring 30 seconds after assignment.
+
+The backoff type is also stored on the job, but automatic retry scheduling and dead-job handling are not implemented in the current code.
+
+## Error responses
+
+Validation errors:
+
+```json
+{
+  "success": false,
+  "message": "`type` must be a non-empty string",
+  "error": {
+    "code": "VALIDATION_ERROR"
+  }
+}
+```
+
+Job or route errors use:
+
+| Situation | Status | Error code |
+| --- | --- | --- |
+| Invalid request body or job options | `400` | `VALIDATION_ERROR` |
+| Job not found | `404` | `NOTFOUND_ERROR` |
+| Worker is not registered | `403` | `AUTHENTICATION_ERROR` |
+| Route not found | `404` | `{"Error":"Not found"}` |
+| Unhandled server error | `500` | `INTERNTAL_SERVER_ERRRO` |
+
+## Example usage
+
+Start the server:
 
 ```bash
 npm start
 ```
 
-## Notes on the current implementation
+Register a worker:
 
-- This is an in-memory queue, not a persisted or distributed queue.
-- It is designed for local development and learning rather than production-scale workloads.
-- The application starts with demo jobs in `src/index.ts` and adds more jobs a few seconds later.
-- Graceful shutdown is wired to `SIGINT` and `SIGTERM` so the queue stops accepting new jobs and waits for active jobs to finish.
-- The email sender is currently configured to use an Ethereal test account. This is useful for previewing email output locally, but production email delivery usually requires a real SMTP provider or service.
-
-## Example job creation
-
-The project’s demo boot code creates jobs like this:
-
-```ts
-queue.add({
-  id: crypto.randomUUID(),
-  type: "sendEmail",
-  attempts: 0,
-  maxAttempts: 3,
-  delay: 0,
-  state: "pending",
-  payload: {
-    to: "theone@testme.com",
-    subject: "the subject message",
-    text: "ion know man let's see where i goes",
-    html: "<h1>for the love of the profession</h1>",
-  },
-});
+```bash
+curl -X POST http://localhost:9988/workers/register \
+  -H "Content-Type: application/json" \
+  -d "{\"workerId\":\"worker-1\"}"
 ```
 
-## Future extensions
+Enqueue a job:
 
-This codebase is a good foundation for adding:
+```bash
+curl -X POST http://localhost:9988/jobs \
+  -H "Content-Type: application/json" \
+  -d "{\"type\":\"email\",\"payload\":{\"subject\":\"Hello\"},\"options\":{\"maxAttempts\":3,\"backoff\":{\"type\":\"fixed\",\"delay\":3000}}}"
+```
 
-- multiple job types beyond email
-- persistent storage with a database or Redis
-- scheduling and delayed jobs by timestamp
-- metrics and observability
-- dead-letter queues and admin inspection tools
-- real production SMTP configuration
+Poll for the job:
+
+```bash
+curl -X POST http://localhost:9988/workers/poll \
+  -H "Content-Type: application/json" \
+  -d "{\"workerId\":\"worker-1\"}"
+```
+
+Retrieve a job, replacing the ID returned at creation time:
+
+```bash
+curl http://localhost:9988/jobs/2ab9402f-4f36-4a7c-a4c1-a2ad9fa9c8ce
+```
+
+## Current limitations
+
+- Storage is process-local and non-persistent.
+- The queue is FIFO but holds only job IDs.
+- There is no endpoint for workers to report success or failure.
+- There is no endpoint for heartbeat or lease renewal.
+- Backoff configuration is not used to schedule retries.
+- Job expiration and lease recovery are not implemented.
+- There is no concurrency protection across multiple processes.
+- The server does not validate `workerId` during registration.
+- The router has minimal JSON error handling and does not handle malformed JSON safely.
+- Several existing files and controller modules are stubs or not connected to the active server.
+- The project has no automated test suite.
+- A TypeScript interface mismatch currently prevents a clean build.
 
 ## License
 
-The package metadata currently declares `ISC` as the license.
+ISC
